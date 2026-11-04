@@ -1,6 +1,7 @@
 """Dataset post-processing via keysight.edatoolbox."""
 import csv
 import math
+import os
 
 
 def _dataframe(ds_path, varblock=None):
@@ -87,22 +88,76 @@ def export_csv(rows, path, header=("pwr_dBm", "vdc", "eta_pct")):
     return path
 
 
-def plot(rows, path, title="PCE vs input power"):
+# 输出规范见 docs/OUTPUT.md：图默认中文，CSV 列名保留英文（程序要读），
+# 中文含义写进随 CSV 的说明文件。
+CN_FONTS = ("Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
+            "DejaVu Sans")
+
+# eta_curve 导出的三列固定含义，供 write_cn_note 使用
+ETA_CSV_COLUMNS = (
+    ("pwr_dBm", "输入功率", "dBm"),
+    ("vdc", "整流输出直流电压", "V；单端口径取 V_OUT−0，双轨取 V_UP−V_DN"),
+    ("eta_pct", "整流效率", "%；= 100×(Vdc²/RL)/Pin_W，Pin_W=10^(dBm/10)/1000"),
+)
+
+
+def cn_pyplot():
+    """配置中文字体并返回 pyplot；找不到中文字体时只退化为缺省字体，不报错。"""
     import matplotlib
     matplotlib.use("Agg")
+    matplotlib.rcParams["font.sans-serif"] = list(CN_FONTS)
+    matplotlib.rcParams["axes.unicode_minus"] = False
     import matplotlib.pyplot as plt
+    return plt
+
+
+def plot(rows, path, title="整流效率随输入功率的变化",
+         xlabel="输入功率 (dBm)", ylabel="整流效率 (%)", caption=None):
+    """出图。默认中文坐标与题注；caption 写口径与来源，放在图下方小字。"""
+    plt = cn_pyplot()
     p = [r[0] for r in rows]
     e = [r[2] for r in rows]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.plot(p, e, marker="o", lw=1)
-    ax.set_xlabel("input power (dBm)")
-    ax.set_ylabel("PCE (%)")
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
     ax.set_title(title)
     ax.grid(alpha=0.3)
-    fig.tight_layout()
+    if caption:
+        import textwrap
+        wrapped = "\n".join(textwrap.wrap(caption, width=62)) or caption
+        n_lines = wrapped.count("\n") + 1
+        fig.text(0.5, 0.012, wrapped, ha="center", va="bottom", fontsize=8)
+        fig.tight_layout(rect=(0, 0.02 + 0.022 * n_lines, 1, 1))
+    else:
+        fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
     return path
+
+
+def write_cn_note(csv_path, columns, provenance="", note=""):
+    """给 CSV 配一份中文说明：列名含义、数据来源、口径声明。
+
+    columns: [(英文列名, 中文含义, 单位或说明), ...]
+    返回说明文件路径（<csv>.说明.md）。列名保持英文不变，程序仍按英文读。
+    """
+    target = os.path.abspath(csv_path)
+    out = target + ".说明.md"
+    lines = [f"# {os.path.basename(target)} 列说明", ""]
+    lines.append("| 列名（程序读取用） | 含义 | 单位/说明 |")
+    lines.append("|---|---|---|")
+    for col, meaning, unit in columns:
+        lines.append(f"| `{col}` | {meaning} | {unit} |")
+    lines.append("")
+    if provenance:
+        lines.append(f"**数据来源**：{provenance}")
+        lines.append("")
+    lines.append(note or "表中数值为本次仿真/实测直接产出，未做平滑或外推。")
+    lines.append("")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    return out
 
 
 def summarize(rows):

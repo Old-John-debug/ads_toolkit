@@ -2,7 +2,11 @@
 import re
 from collections import Counter
 
-DEV_RE = re.compile(r"^([A-Za-z0-9_]+):([A-Za-z0-9_]+)\s*(.*)$")
+DEV_RE = re.compile(r'^"?([A-Za-z0-9_]+)"?:([A-Za-z0-9_]+)\s*(.*)$')
+# SPICE 风格的模型卡器件写成 "DM1":D1 节点 节点 ...，器件类型位置是模型名而不是
+# 器件类型名。这类行的节点顺序就是符号 term 顺序，所以连接核对可以直接解析；
+# 未加引号的未知类型仍按保守处理（进 opaque 精确比较，不解析节点）。
+QUOTED_DEV_RE = re.compile(r'^"([A-Za-z0-9_]+)":([A-Za-z0-9_]+)\s*(.*)$')
 DEVTYPES = ("V_Probe", "Short", "Port", "TLIN", "R", "C", "L")
 CTRL_PREFIX = ("HB:", "ParamSweep:", "SweepPlan:")
 VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S+$")
@@ -76,7 +80,11 @@ def parse_netlist(text, device_types=None):
         if line.startswith(CTRL_PREFIX) or VAR_RE.match(line):
             continue
         m = DEV_RE.match(line)
-        if not m or m.group(1) not in types:
+        if not m:
+            opaque.append(line)
+            continue
+        quoted = bool(QUOTED_DEV_RE.match(line))
+        if not quoted and m.group(1) not in types:
             opaque.append(line)
             continue
         dtype, dname, rest = m.groups()

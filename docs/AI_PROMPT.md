@@ -27,6 +27,9 @@ https://github.com/Old-John-debug/ads_toolkit.git
 - README.md
 - docs/USAGE.md
 - docs/LAYOUT_PLAN.md
+- docs/OUTPUT.md（输出规范：中文题注、三列对照、来源标注、不贴原始日志）
+- docs/USAGE.md 第 12 节（缺失器件模型：lookup / import / check / emit 的固定边界）
+- templates/report_skeleton.md（报告骨架，填数值是项目的事）
 - templates/circuit_skeleton.txt
 - templates/layout_plan_skeleton.txt
 - templates/device_pin_table.json
@@ -68,7 +71,15 @@ https://github.com/Old-John-debug/ads_toolkit.git
 - 不把“审计无 problems”说成“电路一定正确”；参考网表、器件模型和人工复核仍然必要。
 - 如果当前环境没有 ADS 或无法访问工作区，只交付 spec 和待执行命令，并明确写“尚未验证”。
 
-输出风格：中文；先给结论，再给依据；引用具体文件路径和命令；不要用空泛保证。
+输出风格：中文正文 + 英文技术标识；先给结论，再给依据；引用具体文件路径和命令；不要用空泛保证。
+完整输出规范见 docs/OUTPUT.md，要点：
+- 图：中文坐标/图例/题注；题注写口径（频率、功率点、理想或含损耗、模型口径）与来源；
+  只画本次真实跑出的点，论文数值只作文字标注或单独标记点；拟合/反推/估计值必须标注。
+- CSV：列名英文，另配 `<csv>.说明.md`（中文含义 + 来源 + 口径），用 `results.write_cn_note`
+  或 `--cn-note` 生成；出图用 `results.plot(..., caption=...)` 写图下小字。
+- 报告：用 templates/report_skeleton.md；对照表固定三列"论文值 | 本次值 | 差多少、为什么"；
+  建模假设单独成表；没跑的实验写"未验证"。
+- 聊天：不贴原始日志/JSON/搜索结果；中间产物落盘 evidence/ 或 sim/，引用时给文件+行号+含义。
 ```
 
 如果 AI 已经在本地仓库中、且用户明确说“不要拉取”，可以删掉“阶段 -1”，其余规则不变。
@@ -132,3 +143,11 @@ https://github.com/Old-John-debug/ads_toolkit.git
 - [ ] 有 reference 时，网表比较通过
 - [ ] 未执行 `--apply`，或已得到用户明确同意
 - [ ] PCE 来自实际数据集，若未仿真则明确写“未验证”
+- [ ] 布局用默认 `--scale 2.5`（或显式指定），且 dry 无 `body overlap`
+- [ ] 用到非 ADS 内置器件时，模型卡来自 `model import`，带出处与 sha256，缺参数没有被猜填
+- [ ] `model emit` 前已跑 `model check`，或明确记录用户同意使用 `--allow-unchecked`
+- [ ] 拟合值/反推值与厂商原文值在图和报告里分开标注
+- [ ] 每张图题注含口径与来源；没有把论文数值画成曲线
+- [ ] 每份 CSV 有配套 `<csv>.说明.md`，或明确说明为何不需要
+- [ ] 报告用 templates/report_skeleton.md，对照表为三列（论文值/本次值/差多少为什么）
+- [ ] 聊天回复里没有原始日志/JSON/搜索结果；引用给了文件+行号+含义

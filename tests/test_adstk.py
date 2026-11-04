@@ -18,6 +18,14 @@ except ImportError:
     pd = None
 
 
+def _matplotlib_available():
+    try:
+        import matplotlib  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 BASE_NETLIST = """; Top Design: \"L:cell:schematic\"
 Options TopDesignName=\"L:cell:schematic\"
 OutputPlan:HB1_Output Type=\"Output\" NodeName[1]=\"V_OUT\"
@@ -119,13 +127,38 @@ class LayoutPlanTests(unittest.TestCase):
                 "控制器": ["CTRL"], "地网络": "gnd"}
         generated, problems, _ = layout.generate(spec, hint, table)
         self.assertEqual(problems, [])
+        sp = layout.spacing(layout.DEFAULT_SCALE)
         input_wires = [w for w in generated["wires"] if w["net"] == "in"]
         output_wires = [w for w in generated["wires"] if w["net"] == "out"]
         diode_origin = next(p["origin"] for p in generated["parts"] if p["name"] == "D1")
-        input_outside = diode_origin[0] - 0.5
-        output_outside = diode_origin[0] + 1.5
+        input_outside = diode_origin[0] - sp["side_margin"]
+        output_outside = diode_origin[0] + 1.0 + sp["side_margin"]
         self.assertTrue(any(input_outside in [p[0] for p in w["points"]] for w in input_wires))
         self.assertTrue(any(output_outside in [p[0] for p in w["points"]] for w in output_wires))
+
+    def test_scale_widens_spacing_without_touching_pin_offsets(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            text = fh.read()
+        origins = {}
+        for scale in (1.0, 2.5):
+            spec, hint = plan.parse(text, base_dir=os.path.dirname(self.PLAN))
+            generated, problems, _ = layout.generate(spec, hint,
+                                                     layout.load_pin_table(), scale=scale)
+            self.assertEqual(problems, [])
+            origins[scale] = {p["name"]: p["origin"] for p in generated["parts"]}
+        self.assertGreater(origins[2.5]["Sweep1"][0], origins[1.0]["Sweep1"][0])
+        self.assertAlmostEqual(layout.spacing(2.5)["controller_gap"],
+                               layout.BASE_SPACING["controller_gap"] * 2.5)
+        # 引脚偏移来自符号本身，不随 scale 变化
+        table = layout.load_pin_table()
+        self.assertEqual(table[("ads_rflib", "L")]["P__1"], (1.0, 0.0))
+
+    def test_nonpositive_scale_is_rejected(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            spec, hint = plan.parse(fh.read(), base_dir=os.path.dirname(self.PLAN))
+        for bad in (0, -1.0):
+            with self.assertRaises(ValueError):
+                layout.generate(spec, hint, layout.load_pin_table(), scale=bad)
 
     def test_unassigned_part_is_rejected(self):
         with open(self.PLAN, encoding="utf-8") as fh:
@@ -286,6 +319,43 @@ class ConnectivityTests(unittest.TestCase):
         self.assertTrue(netlistx.compare_spec_connectivity(spec, pin_indices, good, log=lambda *a: None))
         self.assertFalse(netlistx.compare_spec_connectivity(spec, pin_indices, bad, log=lambda *a: None))
 
+    def test_quoted_model_card_device_is_parsed_for_connectivity(self):
+        """ADS 模型卡器件写成 "DM1":D1，节点顺序仍等于符号 term 顺序。"""
+        d_master = ("ads_rflib", "Diode", "symbol")
+        r_master = ("ads_rflib", "R", "symbol")
+        spec = {"parts": [{"name": "D1", "cell": "Diode", "master": d_master},
+                          {"name": "R1", "cell": "R", "master": r_master}],
+                "nets": {"an": [["D1", "P__0"], ["R1", "P__1"]],
+                         "ca": [["D1", "P__1"], ["R1", "P__0"]]}}
+        pin_indices = {d_master: {"P__0": 0, "P__1": 1},
+                       r_master: {"P__0": 0, "P__1": 1}}
+        good = ('"DM1":D1  N__1 N__2 Mode=1 Noise=yes \n'
+                "R:R1  N__2 N__1 R=50 Ohm\n"
+                "model DM1 Diode Is=1e-7\n")
+        bad = ('"DM1":D1  N__2 N__1 Mode=1 Noise=yes \n'
+               "R:R1  N__2 N__1 R=50 Ohm\n")
+        self.assertTrue(netlistx.compare_spec_connectivity(spec, pin_indices, good,
+                                                            log=lambda *a: None))
+        self.assertFalse(netlistx.compare_spec_connectivity(spec, pin_indices, bad,
+                                                             log=lambda *a: None))
+        devs, _, opaque = netlistx.parse_netlist(good)
+        self.assertIn("D1", devs)
+        self.assertEqual([d for d in opaque if d.startswith("model ")],
+                         ["model DM1 Diode Is=1e-7"])
+
+    def test_unquoted_unknown_device_type_stays_opaque(self):
+        """未知且不带引号的类型仍保守地不参与连接核对。"""
+        d_master = ("ads_x", "Weird", "symbol")
+        spec = {"parts": [{"name": "W1", "cell": "Weird", "master": d_master}],
+                "nets": {"a": [["W1", "P__0"]], "b": [["W1", "P__1"]]}}
+        pin_indices = {d_master: {"P__0": 0, "P__1": 1}}
+        text = "Weird:W1 N__1 N__2 p=1\n"
+        self.assertFalse(netlistx.compare_spec_connectivity(spec, pin_indices, text,
+                                                             log=lambda *a: None))
+        devs, _, opaque = netlistx.parse_netlist(text)
+        self.assertEqual(devs, {})
+        self.assertEqual(opaque, ["Weird:W1 N__1 N__2 p=1"])
+
 
 class ParameterTests(unittest.TestCase):
     def test_vars_without_var_instance_is_a_problem(self):
@@ -416,6 +486,41 @@ class ResultsEdgeTests(unittest.TestCase):
     def test_non_finite_load_is_rejected(self):
         with self.assertRaises(ValueError):
             results.eta_curve("unused", float("nan"))
+
+
+class OutputConventionTests(unittest.TestCase):
+    """docs/OUTPUT.md 的约定在代码里的回归保护。"""
+
+    ROWS = [(-20.0, 0.186, 32.0), (-10.0, 0.5, 50.0), (0.0, 1.0, 40.0)]
+
+    def test_plot_defaults_are_chinese(self):
+        import inspect
+        sig = inspect.signature(results.plot)
+        self.assertIn("输入功率", sig.parameters["xlabel"].default)
+        self.assertIn("效率", sig.parameters["ylabel"].default)
+        self.assertIn("整流效率", sig.parameters["title"].default)
+
+    def test_cn_note_writes_companion_without_touching_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "eta.csv")
+            results.export_csv(self.ROWS, csv_path)
+            before = open(csv_path, encoding="utf-8").read()
+            note = results.write_cn_note(csv_path, results.ETA_CSV_COLUMNS,
+                                         provenance="本次 hpeesofsim 实测")
+            self.assertTrue(note.endswith(".说明.md"))
+            self.assertEqual(before, open(csv_path, encoding="utf-8").read())
+            text = open(note, encoding="utf-8").read()
+            for col, meaning, _ in results.ETA_CSV_COLUMNS:
+                self.assertIn(col, text)
+                self.assertIn(meaning, text)
+            self.assertIn("本次 hpeesofsim 实测", text)
+
+    @unittest.skipUnless(_matplotlib_available(), "matplotlib 未安装")
+    def test_plot_writes_png_and_accepts_caption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            png = os.path.join(tmp, "eta.png")
+            results.plot(self.ROWS, png, caption="口径：理想 Lb，−20 dBm，Cjo=0.255 pF")
+            self.assertGreater(os.path.getsize(png), 1000)
 
 
 class SweepTests(unittest.TestCase):

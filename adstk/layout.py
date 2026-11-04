@@ -8,6 +8,28 @@ from . import audit, core
 ANGLES = (0, 90, 180, 270)
 GRID = 0.25
 
+# 布局间距基准值（scale=1.0 时的用户单位）。scale 只放大这些间距，
+# 不放大符号引脚偏移：器件本体尺寸由 ADS 符号决定，缩放会把引脚坐标弄错。
+BASE_SPACING = {
+    "node": 0.75,           # 主链节点前后的水平留白
+    "branch_slot": 1.5,     # 同一节点上多条对地支路的槽位间距
+    "probe_depth": 0.75,    # 探针相对主链的下移
+    "bus_clearance": 0.75,  # 地总线相对最低地引脚的下沉
+    "ground_gap": 1.0,      # 地符号之间的最小间距
+    "controller_row": 2.0,  # 控制器行相对地总线的下沉
+    "controller_gap": 5.0,  # 控制器之间的水平间距
+    "side_margin": 0.5,     # 多脚并接绕到符号外侧的横向距离
+}
+DEFAULT_SCALE = 2.5
+
+
+def spacing(scale=DEFAULT_SCALE):
+    """间距表；scale<=0 时报错，坐标仍由 GRID 吸附。"""
+    s = float(scale)
+    if not s > 0:
+        raise ValueError("layout scale must be positive")
+    return {k: v * s for k, v in BASE_SPACING.items()}
+
 
 def _q(value):
     return round(round(float(value) / GRID) * GRID, 6)
@@ -40,8 +62,9 @@ def _unique_transition(nets, previous):
     return remaining[0]
 
 
-def generate(spec, layout, pin_table):
+def generate(spec, layout, pin_table, scale=DEFAULT_SCALE):
     """Return (spec with geometry, problems, notes)."""
+    sp = spacing(scale)
     parts = {part["name"]: part for part in spec["parts"]}
     names = list(parts)
     if len(names) != len(set(names)):
@@ -180,9 +203,10 @@ def generate(spec, layout, pin_table):
                 continue
             route(net, P[(name, pin)], target)
 
-    def connect_extra_side(name, net, target, skip=(), side="left", margin=0.5):
+    def connect_extra_side(name, net, target, skip=(), side="left"):
         """Tie extra pins outside the symbol so the parallel connection is visible."""
-        outside_x = target[0] - margin if side == "left" else target[0] + margin
+        margin = _q(sp["side_margin"])
+        outside_x = _q(target[0] - margin) if side == "left" else _q(target[0] + margin)
         for pin in pin_nets[name]:
             if pin in skip or pin_nets[name][pin] != net:
                 continue
@@ -276,7 +300,7 @@ def generate(spec, layout, pin_table):
     def place_probe(name, net, x):
         pin = next(iter(pins_of(name)))
         offset = pins_of(name)[pin]
-        target = (x, -0.75)
+        target = (x, -_q(sp["probe_depth"]))
         put(name, 0, (target[0] - offset[0], target[1] - offset[1]))
         route(net, (x, 0.0), target)
 
@@ -285,11 +309,12 @@ def generate(spec, layout, pin_table):
         node = nodes[index]
         node_branches = branches.get(node, [])
         if node_branches:
-            xs = [_q(cursor + 0.75 + i * 1.5) for i in range(len(node_branches))]
-            node_end = _q(xs[-1] + 0.75)
+            xs = [_q(cursor + sp["node"] + i * sp["branch_slot"])
+                  for i in range(len(node_branches))]
+            node_end = _q(xs[-1] + sp["node"])
         else:
             xs = []
-            node_end = _q(cursor + 0.75)
+            node_end = _q(cursor + sp["node"])
         add_wire(node, [(cursor, 0.0), (node_end, 0.0)])
         for (kind, name), x in zip(node_branches, xs):
             if kind == "shunt":
@@ -301,7 +326,8 @@ def generate(spec, layout, pin_table):
     last_node = nodes[-1]
     last_branches = branches.get(last_node, [])
     if last_branches:
-        xs = [_q(cursor + 0.75 + i * 1.5) for i in range(len(last_branches))]
+        xs = [_q(cursor + sp["node"] + i * sp["branch_slot"])
+              for i in range(len(last_branches))]
         node_end = xs[-1]
         add_wire(last_node, [(cursor, 0.0), (node_end, 0.0)])
         for (kind, name), x in zip(last_branches, xs):
@@ -312,14 +338,14 @@ def generate(spec, layout, pin_table):
 
     if not ground_points:
         raise ValueError("no ground pin coordinates were generated")
-    bus_y = _q(min(point[1] for point in ground_points) - 0.75)
+    bus_y = _q(min(point[1] for point in ground_points) - sp["bus_clearance"])
     device_left = min(point[0] for point in ground_points)
     device_right = max(point[0] for point in ground_points)
     count = len(ground_parts)
     if count == 1:
         ground_xs = [_q(device_left)]
     else:
-        span = max(device_right - device_left, 1.0 * (count - 1))
+        span = max(device_right - device_left, sp["ground_gap"] * (count - 1))
         ground_xs = [_q(device_left + i * span / (count - 1)) for i in range(count)]
     bus_left = min([device_left] + ground_xs)
     bus_right = max([device_right] + ground_xs)
@@ -331,9 +357,9 @@ def generate(spec, layout, pin_table):
         route(ground_net, point, (point[0], bus_y))
     add_wire(ground_net, [(bus_left, bus_y), (bus_right, bus_y)])
 
-    controller_y = _q(bus_y - 2.0)
+    controller_y = _q(bus_y - sp["controller_row"])
     for index, name in enumerate(layout["控制器"]):
-        put(name, 0, (index * 5.0, controller_y))
+        put(name, 0, (_q(index * sp["controller_gap"]), controller_y))
 
     for part in spec["parts"]:
         for pin in pins_of(part["name"]):

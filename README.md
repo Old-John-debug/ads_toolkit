@@ -18,17 +18,18 @@ ads_toolkit/
   README.md                 入口与速查
   docs/USAGE.md             完整使用手册
   docs/LAYOUT_PLAN.md       简化布局计划说明
+  docs/OUTPUT.md            输出规范：中文题注、三列对照、来源标注、不贴原始日志
   docs/AI_PROMPT.md         给其他 AI 的任务提示词
-  adstk/                    内核：建模/审计/网表/仿真/PCE/文本 spec/布局
+  adstk/                    内核：建模/审计/网表/仿真/PCE/文本 spec/布局/器件模型卡
   tools/                    从已有设计生成 spec
-  templates/                骨架、通用引脚表、最小设计配置
+  templates/                骨架、通用引脚表、最小设计配置、报告骨架
   examples/specs/           合成 demo：plan 与生成后的 v1
   tests/                    单元测试与回归反例
   de_sim.cfg                ADS 环境配置
   hpeesofsim.cfg            ADS 仿真环境配置
 ```
 
-论文专属的示例、证据、引脚表和结果不放进本仓库。需要时在项目目录用 `--pin-table` 提供项目专属器件数据。
+论文专属的示例、证据、引脚表、器件模型卡和结果不放进本仓库。需要时在项目目录用 `--pin-table` 提供项目专属器件数据，用 `adstk model ...` 把型号参数落到项目 `models/`。
 
 ## 五分钟上手
 
@@ -81,6 +82,37 @@ demo 需要把工作区/库/单元改成自己的环境后才可真正 build。
 - 多脚器件会自动把同一网络的额外引脚绕到符号外侧并接。
 - 移动器件不会带动已有连线；**不要靠 GUI 拖动来改布局**，改 plan/spec 后重新生成。
 - 论文/项目专用器件用 `--pin-table` 提供项目引脚表。
+- 间距按 `--scale` 放大，默认 **2.5**（`--scale 1.0` 回到旧版紧凑间距）。只放大间距，
+  不放大符号引脚偏移；控制器本体较宽，旧间距容易报 `body overlap`。
+
+## 缺失器件模型
+
+ADS 里没有可用模型时，用 `model` 子命令把"查资料 → 建模型 → 封装调用"分成四步，
+每步都可单独复核：
+
+```bat
+:: 1) 只登记候选来源，不采用任何参数
+"<ADS>\tools\python\python.exe" -B -m adstk model lookup BAT15 --out models/BAT15.candidates.json
+
+:: 2) 解析来源原文里的模型卡；必需参数缺失直接失败，不猜、不补默认值
+"<ADS>\tools\python\python.exe" -B -m adstk model import BAT15 --from <文件或URL> --match BAT15 --out models/BAT15.json
+
+:: 3) 实测模型自身 I-V / C-V，与人工表值算残差
+"<ADS>\tools\python\python.exe" -B -m adstk model check models/BAT15.json --design <lib:cell:schematic> --reference models/BAT15.reference.json
+
+:: 4) 输出 Diode + Diode_Model 器件增量，接回正常 build 流程
+"<ADS>\tools\python\python.exe" -B -m adstk model emit models/BAT15.json --format plan
+```
+
+`emit` 默认拒绝还没 `check` 过的卡片；确认口径后才用 `--allow-unchecked`。
+
+## 输出规范
+
+所有图、表、报告、聊天汇报按 [docs/OUTPUT.md](docs/OUTPUT.md) 来：正文中文、技术标识英文；
+图默认中文坐标与题注，题注写口径与来源，只画真实跑出的点；CSV 列名英文并配
+`<csv>.说明.md`（`results.write_cn_note` 或 `--cn-note`）；报告用
+[templates/report_skeleton.md](templates/report_skeleton.md)，对照表固定三列
+"论文值 | 本次值 | 差多少、为什么"；没跑的实验写"未验证"。
 
 ## 保存门禁
 
@@ -131,12 +163,20 @@ Pin_W = 10^(pwr_dBm/10) / 1000
 - dry 不保存设计，但 ADS 仍可能更新工作区元数据；要求物理零写入时用副本。
 - `sim`/`sweep` 会写输出目录，并清理本次顶层单元的旧 `.ds`。
 - 无 reference 时，“无 problems”只代表结构和连接符合 spec。
+- **ADS 工具链不接受中文路径**：工作区、仿真输出目录、数据集目录必须全英文，
+  否则 `hpeesofsim` 报"系统找不到指定的路径"。人读的成品目录可以用中文，`work/` 这类
+  参与仿真的树不行（实测于 ADS 2025 Update 2）。
 
 ## 验证状态
 
-- **69 项**单元测试通过。
+- **97 项**单元测试通过（tests/test_adstk.py、tests/test_textspec.py、tests/test_models.py）。
 - 通用布局、六脚器件外侧并接、审计、网表比较、PCE 和失败门禁均有回归测试；另含针对独立评审发现的回归：接地岛网表兜底、AUTO_PLAN 精确碰撞、load-sweep 逐点 RL、多余器件引脚拒绝、CLI 错误路径。
 - 文本和 plan 支持可选 `[库路径]`，厂商库无需退回 JSON。
+- 模型卡器件（`"DM1":D1` 写法）的连接核对、`model` 子命令的卡片解析/单位保留/探针网表、
+  布局 `--scale` 只放大间距不放大引脚偏移，均有回归测试。
+- 2026-11-04 在 `G:\ADS_Projects\WideRange_Harvester_2024` 真机验证：含 `Diode` + `Diode_Model`
+  的设计 dry 连接核对通过、`--apply` 保存成功、`readback` 回读无悬空引脚；
+  `model check` 用 `hpeesofsim` 实测 I-V/C-V 并与参考表算出残差。
 - 真实 ADS 写入/仿真需在具体项目工作区中验证；本仓库不附带项目数据和论文结果。
 
-已知限制：仅 0/90/180/270 旋转；不支持镜像和任意拓扑自动布线；未知器件在网表比较中保守处理；PCE 自动探针名默认 `V_UP`/`V_OUT`/`V_DN`（其他名称用 `--up`/`--dn`）；其他 ADS 版本和电脑未验证。
+已知限制：仅 0/90/180/270 旋转；不支持镜像和任意拓扑自动布线；未知且**不带引号**的器件类型在网表比较中仍保守处理；PCE 自动探针名默认 `V_UP`/`V_OUT`/`V_DN`（其他名称用 `--up`/`--dn`）；`model` 子命令目前只支持二极管类模型卡（`kind="diode"`），BJT/FET 需要再扩映射表，也没有"从数据手册表值反推参数"的能力；多脚器件没有"故意悬空引脚"的表达方式，未用引脚接任何网络都会引入有源支路，这类器件请走手写网表或改用两脚等效模型；其他 ADS 版本和电脑未验证。

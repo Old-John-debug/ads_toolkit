@@ -21,14 +21,14 @@ cd /d <toolkit 根目录>
 
 | 位置 | 用途 |
 |---|---|
-| `adstk/` | 可执行内核：建模、审计、网表、仿真、PCE、文本 spec、布局 |
+| `adstk/` | 可执行内核：建模、审计、网表、仿真、PCE、文本 spec、布局、器件模型卡 |
 | `tools/` | 从已有设计生成 spec 的辅助工具 |
 | `templates/` | 文本骨架、通用引脚表、布局计划骨架、最小设计配置 |
 | `examples/specs/` | 不含论文数值的合成 demo（plan 与 v1） |
 | `tests/` | 单元测试和回归反例 |
 | `docs/` | 使用手册、布局计划、AI 提示词 |
 
-论文专属的示例、器件引脚表、证据和结果应放在各自项目目录，不进入本仓库。
+论文专属的示例、器件引脚表、器件模型卡（`models/<型号>.json`）、证据和结果应放在各自项目目录，不进入本仓库。
 
 ## 3. 三个核心概念
 
@@ -153,6 +153,11 @@ spec 描述一个原理图：
 
 生成结果是完整 v1 文本，仍要跑 `build` dry、连接核对和参考网表比较。完整规则与限制见 `docs/LAYOUT_PLAN.md`。
 
+间距倍数用 `--scale` 控制，默认 **2.5**；`--scale 1.0` 回到旧版紧凑间距。放大的只是节点留白、
+支路槽位、地总线下沉、控制器间隔这类**间距**，符号引脚偏移不缩放（符号本体尺寸由 ADS 固定）。
+控制器（HB、ParamSweep、VAR）本体较宽，旧间距容易报 `body overlap`，默认放大后一般消失。
+`--scale` 必须为正数，否则直接报错。旧项目重新生成时坐标会变，需要重跑 dry 和参考网表比较。
+
 ## 6. 固定中文文本与 AI 编写
 
 ### 6.1 格式
@@ -214,6 +219,9 @@ spec 描述一个原理图：
    - 器件本体重叠、线穿多引脚器件本体；
    - 同网连通分量。分离接地岛允许，但每个孤立组必须有 GROUND。
 3. **spec ↔ 生成网表**：用 `master_pin.term_number - 1` 作为真实网表引脚号，逐网络比较关联集。任何不符都失败。
+   器件类型位置带引号的写法（模型卡器件，如 `"DM1":D1  n1 n2 Mode=1`）节点顺序仍等于符号 term 顺序，
+   因此照常解析参与核对；**不带引号**的未知类型仍保守地进 opaque 精确比较，不解析节点。
+   `model DM1 Diode ...` 这类模型卡行本身不属于连接信息，由参考网表比较逐字核对。
 4. **参考网表**：比较器件、节点双射、参数尾、控制行、OutputPlan、模型卡、未知指令等。
 5. **PCE 数据检查**：探针配对、功率轴名称、DC 行、有限数值。
 
@@ -266,6 +274,12 @@ Pin_W = 10^(pwr_dBm/10) / 1000
 | TAHB 无法关闭 | 检查 HB 实例和 `TAHB_Enable` 参数 |
 | 无 PCE | 确认探针列名、`V_UP/V_DN` 配对、DC 点和功率轴 |
 | 数据集选错 | 用 `--varblock` 指定 |
+| `body overlap: HB1 / Sweep1` | 用 `layout --scale` 放大间距（默认 2.5）；手写 spec 时把控制器横向拉开 |
+| 模型卡器件报连接不符 | 确认器件行写成 `"模型名":实例名`；不带引号的未知类型仍不参与节点解析 |
+| `import` 报必需参数缺失 | 换更完整的来源，或人工补齐后重写来源文本；工具不会猜参数 |
+| `import` 列出多条模型卡 | 用 `--match <型号>` 指定唯一一条 |
+| `emit` 拒绝输出 | 卡片还没 `check`；确认口径后加 `--allow-unchecked` |
+| `check` 的 cv 全部“未匹配” | 参考表 `cv` 的 `v` 值即探针偏置点；确认单位是 V 且与 `--freq` 一致 |
 
 ## 11. 安全边界
 
@@ -274,3 +288,68 @@ Pin_W = 10^(pwr_dBm/10) / 1000
 - AI 生成的 spec 必须先 dry，不要直接 apply。
 - 仿真和扫参会写输出目录，并在运行前清理目标 `.ds`。
 - 其他电脑、其他 ADS 版本、镜像方向、任意拓扑自动布线都未验证。
+
+## 12. 缺失器件模型（model 子命令）
+
+ADS 里没有可用模型、或厂商模型口径明显不合适时，用 `model` 把"查资料 → 建模型 → 复核 → 调用"
+拆成四步。边界是固定的：**查只登记，导入只解析原文，缺参数就失败，封装调用要先过校验**。
+
+```bat
+:: 1) 候选清单：给出去哪儿查、各来源能提供什么，不含任何参数
+adstk model lookup BAT15 [--fetch] [--out models/BAT15.candidates.json]
+
+:: 2) 导入模型卡：来源可以是本地文件或 http(s) 页面
+adstk model import BAT15 --from <文件或URL> [--match BAT15] [--note "…"] [--out models/BAT15.json]
+
+:: 3) 实测校验：跑探针网表，与人工表值算残差，卡片状态改为 checked
+adstk model check models/BAT15.json --design MyLib:probe:schematic --freq 889e6 ^
+    --reference models/BAT15.reference.json
+
+:: 4) 封装调用：输出 Diode + Diode_Model 器件增量，接回 plan/v1 与 build
+adstk model emit models/BAT15.json [--format plan|v1] [--into <文件>] [--allow-unchecked]
+```
+
+要点：
+
+- `lookup` 输出的 `url` 是按厂商域名规律**猜**出来的地址，多半 404，字段 `url_is_guess` 标明这一点；
+  真正可用的是 `query` 检索式，由人工或 AI 用搜索引擎/厂商站内搜索定位实际页面。
+  `--fetch` 只做只读 GET，回报状态码、散列和"文本里有几条模型卡行"，不采用参数、不执行远端内容。
+  采用哪一条**由人工决定**。
+- `import` 认两种写法：SPICE `.model NAME D (IS=… N=… RS=… CJO=… VJ=… M=…)` 和
+  ADS `model NAME Diode Is=… N=…`。必需参数 `Is N Rs Cjo Vj M` 缺任意一个就失败，
+  不会用默认值补齐；可选项（`Fc Bv Ibv Eg Tt`）缺失只登记在 `optional_params_missing`。
+  来源里有多条模型卡时必须用 `--match` 指定，工具不自动挑。
+- 卡片 JSON 必须带出处：`origin`、原文 `sha256`、抓取时间、命中的那一行原文。没有出处 `make_card` 直接拒绝。
+  无法识别的原文参数进 `unmapped_source_params` 保留，不静默丢弃。
+- `check` 生成两份探针网表：单管直流 I-V（`DC` 扫描）和多偏置点小信号 C-V（一次 `AC` 分析，
+  每个偏置点一套 `V_DC —R_bias— 节点 — 二极管 — 地` 加 1 A 电流源）。`R_bias` 是纯电阻，
+  只改导纳实部不改虚部，所以电容读数与它无关。参考表格式：
+
+  ```json
+  {"iv": [{"v": 0.1, "i_ua": 3.2}], "cv": [{"v": -0.5, "c_pf": 0.31}]}
+  ```
+
+  C-V 探针偏置点自动跟随参考表里的 `v` 值，否则残差会全部"未匹配"。
+  阈值只是"要不要提醒人工复核"，不是物理判据；超阈不代表模型一定错。
+- `emit` 出的 `Diode` 用 `Model=<Diode_Model 实例名>`，ADS 里模型卡的名字就是实例名，
+  所以 `Model=` 必须等于第二行的实例名（默认 `DM1`），不是 SPICE 原文里的模型名。
+- 目前只支持二极管类卡片（`kind="diode"`）。BJT/FET 需要扩 `SPICE_TO_ADS` 映射表和探针网表。
+
+## 13. 输出与交付
+
+完整约定见 `docs/OUTPUT.md`。工具里已经落地的部分：
+
+- `results.plot(rows, path, title=..., xlabel=..., ylabel=..., caption=...)`
+  默认中文坐标与标题；`caption` 写在图下方小字，用来放口径与来源。
+  中文字体按 `Microsoft YaHei / SimHei / Noto Sans CJK SC / WenQuanYi Micro Hei` 顺序找，
+  找不到只退化为缺省字体，不报错。
+- `results.write_cn_note(csv, columns, provenance=..., note=...)`
+  生成 `<csv>.说明.md`：英文列名 / 中文含义 / 单位口径三列表，加来源声明。
+  `columns` 用 `(列名, 含义, 单位)` 三元组；`eta_curve` 的三列可直接传 `results.ETA_CSV_COLUMNS`。
+- 命令行 `sim` / `report` 新增 `--caption "<图下小字>"` 与 `--cn-note "<数据来源>"`，
+  分别作用于 `--png` 与 `--csv`。
+- 报告骨架 `templates/report_skeleton.md`：结论三列对照表、模型口径、建模假设表、
+  未做与未验证、工具包缺口、文件清单。骨架不含任何论文数值。
+
+没有落进代码的约定（聊天不贴原始日志、论文数值不画成曲线、拟合值单独标注、
+术语首次出现给白话解释）靠 `docs/OUTPUT.md` 与 `docs/AI_PROMPT.md` 的验收清单约束。
