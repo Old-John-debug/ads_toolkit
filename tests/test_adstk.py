@@ -167,6 +167,71 @@ class LayoutPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not assigned"):
             layout.generate(spec, hint, layout.load_pin_table())
 
+    def test_default_orientations_source_right_ground_up_probes_above(self):
+        spec, problems, _ = self._generate()
+        self.assertEqual(problems, [])
+        by_name = {p["name"]: p for p in spec["parts"]}
+        # P_1Tone: P__0(+) 接主链、P__1(-) 接地，横向默认 180° 使正极朝右
+        self.assertEqual(by_name["P1"]["angle"], 180)
+        # GROUND: ADS 2025 实测 270° 引脚朝上、地杠正向朝下
+        self.assertEqual(by_name["GND1"]["angle"], 270)
+        # V_Probe 默认在主链上方
+        self.assertGreater(by_name["V_IN"]["origin"][1], 0)
+        self.assertGreater(by_name["V_OUT"]["origin"][1], 0)
+        # R1 P__1 接左、P__0 接右，自然正立 0°
+        self.assertEqual(by_name["R1"]["angle"], 0)
+
+    def test_vertical_source_and_bottom_probes_options(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            text = fh.read()
+        text = text.replace("[选项]", "源朝向 = 竖向\n探针位置 = 下方\n\n[选项]", 1)
+        spec, hint = plan.parse(text, base_dir=os.path.dirname(self.PLAN))
+        generated, problems, _ = layout.generate(spec, hint, layout.load_pin_table())
+        self.assertEqual(problems, [])
+        by_name = {p["name"]: p for p in generated["parts"]}
+        # 竖向源：P__0(+) 在顶 (0,0)，P__1(-) 在底 (0,-1) -> angle=270
+        self.assertEqual(by_name["P1"]["angle"], 270)
+        self.assertLess(by_name["V_IN"]["origin"][1], 0)
+        self.assertLess(by_name["V_OUT"]["origin"][1], 0)
+
+    def test_local_ground_mode_places_independent_grounds_without_bus(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            text = fh.read()
+        # demo 有 3 个接地列（P1, C1, R2），补齐 3 个 GROUND
+        text = text.replace("GND1 | ads_rflib | GROUND |",
+                            "GND1 | ads_rflib | GROUND |\n"
+                            "GND2 | ads_rflib | GROUND |\n"
+                            "GND3 | ads_rflib | GROUND |", 1)
+        text = text.replace("GND1.P__0", "GND1.P__0, GND2.P__0, GND3.P__0", 1)
+        text = text.replace("[选项]", "接地方式 = 就近\n\n[选项]", 1)
+        spec, hint = plan.parse(text, base_dir=os.path.dirname(self.PLAN))
+        generated, problems, _ = layout.generate(spec, hint, layout.load_pin_table())
+        self.assertEqual(problems, [])
+        gnds = [p for p in generated["parts"] if p["cell"] == "GROUND"]
+        self.assertEqual(len(gnds), 3)
+        self.assertTrue(all(p["angle"] == 270 for p in gnds))
+        # 就近接地模式没有底部水平通栏地总线（所有 gnd 线都是竖直线）
+        gnd_wires = [w["points"] for w in generated["wires"] if w["net"] == "gnd"]
+        self.assertEqual(len(gnd_wires), 3)
+        for pts in gnd_wires:
+            self.assertEqual(pts[0][0], pts[-1][0])
+
+    def test_local_ground_mode_rejects_mismatched_ground_count(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            text = fh.read().replace("[选项]", "接地方式 = 就近\n\n[选项]", 1)
+        spec, hint = plan.parse(text, base_dir=os.path.dirname(self.PLAN))
+        with self.assertRaisesRegex(ValueError, "就近接地模式"):
+            layout.generate(spec, hint, layout.load_pin_table())
+
+    def test_invalid_layout_option_values_rejected_with_line_number(self):
+        with open(self.PLAN, encoding="utf-8") as fh:
+            base = fh.read()
+        for bad in ("源朝向 = 斜向", "探针位置 = 左侧", "接地方式 = 悬空"):
+            with self.subTest(bad=bad):
+                text = base.replace("[选项]", f"{bad}\n\n[选项]", 1)
+                with self.assertRaisesRegex(ValueError, "第 [0-9]+ 行"):
+                    plan.parse(text, base_dir=os.path.dirname(self.PLAN))
+
 
 class DesignOnlySpecTests(unittest.TestCase):
     def test_load_design_accepts_design_only(self):

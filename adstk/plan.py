@@ -5,7 +5,10 @@ from .textspec import _assignment, _boolean
 
 SECTIONS = ("工程", "库路径", "变量", "器件", "网络", "布局", "选项")
 REQUIRED_SECTIONS = ("工程", "器件", "网络", "布局")
-LAYOUT_KEYS = ("主链", "对地", "探针", "控制器", "地网络")
+LAYOUT_KEYS = ("主链", "对地", "探针", "控制器", "地网络", "源朝向", "探针位置", "接地方式")
+SOURCE_ORIENTATIONS = ("横向", "竖向")
+PROBE_POSITIONS = ("上方", "下方")
+GROUND_MODES = ("总线", "就近")
 DESIGN_KEYS = {"工作区": "workspace", "库": "library", "单元": "cell"}
 OPTION_KEYS = {"tahb_off", "var_part", "varblock", "power_axis", "器件类型"}
 
@@ -30,7 +33,8 @@ def parse(text, base_dir=None):
     """-> (spec, layout). Paths are resolved relative to base_dir."""
     spec = {"design": {}, "libs": {}, "parts": [], "nets": {}, "vars": {},
             "var_part": None, "tahb_off": False}
-    layout = {"主链": [], "对地": [], "探针": [], "控制器": [], "地网络": None}
+    layout = {"主链": [], "对地": [], "探针": [], "控制器": [], "地网络": None,
+              "源朝向": "横向", "探针位置": "上方", "接地方式": "总线"}
     section = None
     seen_sections = set()
     seen_keys = set()
@@ -109,6 +113,18 @@ def parse(text, base_dir=None):
             if key not in LAYOUT_KEYS:
                 raise ValueError(f"第 {line_no} 行: 未知布局字段 {key}")
             if key == "地网络":
+                layout[key] = value
+            elif key == "源朝向":
+                if value not in SOURCE_ORIENTATIONS:
+                    raise ValueError(f"第 {line_no} 行: 源朝向 仅支持 {'/'.join(SOURCE_ORIENTATIONS)}，得到 {value!r}")
+                layout[key] = value
+            elif key == "探针位置":
+                if value not in PROBE_POSITIONS:
+                    raise ValueError(f"第 {line_no} 行: 探针位置 仅支持 {'/'.join(PROBE_POSITIONS)}，得到 {value!r}")
+                layout[key] = value
+            elif key == "接地方式":
+                if value not in GROUND_MODES:
+                    raise ValueError(f"第 {line_no} 行: 接地方式 仅支持 {'/'.join(GROUND_MODES)}，得到 {value!r}")
                 layout[key] = value
             else:
                 layout[key] = _names(value, line_no)

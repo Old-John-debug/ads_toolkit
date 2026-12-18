@@ -7,16 +7,19 @@ from . import audit, core
 
 ANGLES = (0, 90, 180, 270)
 GRID = 0.25
+# ADS 2025 实测：ads_rflib:GROUND 在 angle=0 时地杠横躺朝右，
+# angle=270 时引脚在顶 (0, 0) 朝上、三道地杠正向朝下。
+GROUND_ANGLE = 270
 
 # 布局间距基准值（scale=1.0 时的用户单位）。scale 只放大这些间距，
 # 不放大符号引脚偏移：器件本体尺寸由 ADS 符号决定，缩放会把引脚坐标弄错。
 BASE_SPACING = {
     "node": 0.75,           # 主链节点前后的水平留白
     "branch_slot": 1.5,     # 同一节点上多条对地支路的槽位间距
-    "probe_depth": 0.75,    # 探针相对主链的下移
-    "bus_clearance": 0.75,  # 地总线相对最低地引脚的下沉
+    "probe_depth": 0.75,    # 探针相对主链的上移/下移距离
+    "bus_clearance": 0.75,  # 地总线或就近地相对地引脚的下沉
     "ground_gap": 1.0,      # 地符号之间的最小间距
-    "controller_row": 2.0,  # 控制器行相对地总线的下沉
+    "controller_row": 2.0,  # 控制器行相对地总线/最低地符号的下沉
     "controller_gap": 5.0,  # 控制器之间的水平间距
     "side_margin": 0.5,     # 多脚并接绕到符号外侧的横向距离
 }
@@ -219,6 +222,16 @@ def generate(spec, layout, pin_table, scale=DEFAULT_SCALE):
                 add_wire(net, [point, (outside_x, point[1]),
                                (outside_x, target[1]), target])
 
+    source_orient = layout.get("源朝向") or "横向"
+    if source_orient not in ("横向", "竖向"):
+        raise ValueError(f"unsupported 源朝向: {source_orient!r}")
+    probe_pos = layout.get("探针位置") or "上方"
+    if probe_pos not in ("上方", "下方"):
+        raise ValueError(f"unsupported 探针位置: {probe_pos!r}")
+    ground_mode = layout.get("接地方式") or "总线"
+    if ground_mode not in ("总线", "就近"):
+        raise ValueError(f"unsupported 接地方式: {ground_mode!r}")
+
     source = series[0]
     source_nets = pin_nets[source]
     signal_pins = [pin for pin, net in source_nets.items() if net == nodes[0]]
@@ -235,8 +248,15 @@ def generate(spec, layout, pin_table, scale=DEFAULT_SCALE):
                   origin[1] + offsets[ground_pins[0]][1])
         if abs(ground[0]) < 0.05 and abs(ground[1]) < 0.05:
             continue
-        score = (0 if (ground[0] < -0.05 or ground[1] < -0.05) else 10)
-        score += abs(ground[0]) * 0.5 + abs(ground[1]) * 0.5
+        is_left = ground[0] < -0.05 and abs(ground[1]) < 0.05
+        is_down = ground[1] < -0.05 and abs(ground[0]) < 0.05
+        if source_orient == "横向":
+            # 横向优先：信号正极在右 (0,0)，地脚在正左，源本体向右接主链
+            rank = 0 if is_left else (1 if is_down else (2 if (ground[0] < -0.05 or ground[1] < -0.05) else 10))
+        else:
+            # 竖向优先：信号正极在顶 (0,0)，地脚在正下，直下接地
+            rank = 0 if is_down else (1 if is_left else (2 if (ground[0] < -0.05 or ground[1] < -0.05) else 10))
+        score = rank * 10 + abs(ground[0]) * 0.5 + abs(ground[1]) * 0.5
         if best is None or score < best[0]:
             best = (score, angle, origin)
     if best is None:
@@ -300,7 +320,9 @@ def generate(spec, layout, pin_table, scale=DEFAULT_SCALE):
     def place_probe(name, net, x):
         pin = next(iter(pins_of(name)))
         offset = pins_of(name)[pin]
-        target = (x, -_q(sp["probe_depth"]))
+        # ADS 2025 实测 V_Probe 在 angle=0 时表头向右上方展开，放在主链上方不压线
+        y_sign = 1.0 if probe_pos == "上方" else -1.0
+        target = (x, y_sign * _q(sp["probe_depth"]))
         put(name, 0, (target[0] - offset[0], target[1] - offset[1]))
         route(net, (x, 0.0), target)
 
@@ -338,26 +360,48 @@ def generate(spec, layout, pin_table, scale=DEFAULT_SCALE):
 
     if not ground_points:
         raise ValueError("no ground pin coordinates were generated")
-    bus_y = _q(min(point[1] for point in ground_points) - sp["bus_clearance"])
-    device_left = min(point[0] for point in ground_points)
-    device_right = max(point[0] for point in ground_points)
-    count = len(ground_parts)
-    if count == 1:
-        ground_xs = [_q(device_left)]
+    if ground_mode == "就近":
+        columns = []
+        for point in sorted(ground_points, key=lambda pt: (pt[0], pt[1])):
+            if columns and abs(point[0] - columns[-1][0]) < 1e-4:
+                columns[-1][1].append(point)
+            else:
+                columns.append([point[0], [point]])
+        if len(ground_parts) != len(columns):
+            raise ValueError(
+                f"就近接地模式需要 GROUND 数量 ({len(ground_parts)}) "
+                f"与接地列数 ({len(columns)}) 一致")
+        lowest_ground_y = None
+        for part, (col_x, col_pts) in zip(ground_parts, columns):
+            gnd_y = _q(min(pt[1] for pt in col_pts) - sp["bus_clearance"])
+            pin = next(iter(pins_of(part["name"])))
+            offset = _rotated(pins_of(part["name"]), GROUND_ANGLE)[pin]
+            put(part["name"], GROUND_ANGLE, (col_x - offset[0], gnd_y - offset[1]))
+            top_pt = max(col_pts, key=lambda pt: pt[1])
+            route(ground_net, top_pt, (col_x, gnd_y))
+            lowest_ground_y = gnd_y if lowest_ground_y is None else min(lowest_ground_y, gnd_y)
+        controller_y = _q(lowest_ground_y - sp["controller_row"])
     else:
-        span = max(device_right - device_left, sp["ground_gap"] * (count - 1))
-        ground_xs = [_q(device_left + i * span / (count - 1)) for i in range(count)]
-    bus_left = min([device_left] + ground_xs)
-    bus_right = max([device_right] + ground_xs)
-    for part, x in zip(ground_parts, ground_xs):
-        pin = next(iter(pins_of(part["name"])))
-        offset = pins_of(part["name"])[pin]
-        put(part["name"], 0, (x - offset[0], bus_y - offset[1]))
-    for point in ground_points:
-        route(ground_net, point, (point[0], bus_y))
-    add_wire(ground_net, [(bus_left, bus_y), (bus_right, bus_y)])
+        bus_y = _q(min(point[1] for point in ground_points) - sp["bus_clearance"])
+        device_left = min(point[0] for point in ground_points)
+        device_right = max(point[0] for point in ground_points)
+        count = len(ground_parts)
+        if count == 1:
+            ground_xs = [_q(device_left)]
+        else:
+            span = max(device_right - device_left, sp["ground_gap"] * (count - 1))
+            ground_xs = [_q(device_left + i * span / (count - 1)) for i in range(count)]
+        bus_left = min([device_left] + ground_xs)
+        bus_right = max([device_right] + ground_xs)
+        for part, x in zip(ground_parts, ground_xs):
+            pin = next(iter(pins_of(part["name"])))
+            offset = _rotated(pins_of(part["name"]), GROUND_ANGLE)[pin]
+            put(part["name"], GROUND_ANGLE, (x - offset[0], bus_y - offset[1]))
+        for point in ground_points:
+            route(ground_net, point, (point[0], bus_y))
+        add_wire(ground_net, [(bus_left, bus_y), (bus_right, bus_y)])
+        controller_y = _q(bus_y - sp["controller_row"])
 
-    controller_y = _q(bus_y - sp["controller_row"])
     for index, name in enumerate(layout["控制器"]):
         put(name, 0, (_q(index * sp["controller_gap"]), controller_y))
 

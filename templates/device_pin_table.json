@@ -14,7 +14,7 @@
       "library": "ads_sources",
       "cell": "P_1Tone",
       "r0_offsets": {"P__0": [0, 0], "P__1": [1, 0]},
-      "notes": "本例中 P__0 接地、P__1 接射频输出。Freq 必须等于分析频率；P 常写 polar(dbmtow(pwr),0)。"
+      "notes": "ADS 2025 实测：P__0 (term 1) 为正极(+)，P__1 (term 2) 为负极(-)。横向正极朝右用 angle=180，竖向正极朝上用 angle=270。Freq 必须等于分析频率；P 常写 polar(dbmtow(pwr),0)。"
     },
     {
       "library": "ads_rflib",
@@ -26,31 +26,37 @@
       "library": "ads_rflib",
       "cell": "V_Probe",
       "r0_offsets": {"P__0": [0, 0]},
-      "notes": "单脚电压探针，只有一个网络引用；不要按两端器件处理。"
+      "notes": "单脚电压探针，只有一个网络引用；不要按两端器件处理。ADS 2025 实测 angle=0 时表头向右上方展开，默认布局放在主链上方。"
     },
     {
       "library": "ads_rflib",
       "cell": "GROUND",
       "r0_offsets": {"P__0": [0, 0]},
-      "notes": "单脚地符号。多个地符号可以用同一地总线连接。"
+      "notes": "单脚地符号。ADS 2025 实测 angle=0 时地杠横躺朝右；angle=270 时引脚朝上、地杠朝下（标准正向）。多个地符号可用总线或就近接地。"
     },
     {
       "library": "ads_rflib",
       "cell": "C",
       "r0_offsets": {"P__0": [1, 0], "P__1": [0, 0]},
-      "notes": "电容，参数示例 C=100 pF。"
+      "notes": "电容，参数示例 C=100 pF。P__1 在左 (0,0)、P__0 在右 (1,0)，串联时 P__1 接左端可保持 angle=0 正立。"
     },
     {
       "library": "ads_rflib",
       "cell": "R",
       "r0_offsets": {"P__0": [1, 0], "P__1": [0, 0]},
-      "notes": "电阻，参数示例 R=2 kOhm 或 R=rl。"
+      "notes": "电阻，参数示例 R=2 kOhm 或 R=rl。P__1 在左 (0,0)、P__0 在右 (1,0)，串联时 P__1 接左端可保持 angle=0 正立。"
     },
     {
       "library": "ads_rflib",
       "cell": "L",
       "r0_offsets": {"P__0": [0, 0], "P__1": [1, 0]},
       "notes": "电感，参数示例 L=22 nH。"
+    },
+    {
+      "library": "ads_rflib",
+      "cell": "Diode",
+      "r0_offsets": {"P__0": [0, 0], "P__1": [1, 0]},
+      "notes": "标准二极管，ADS 2025 实测 P__0 为阳极、P__1 为阴极，angle=0 时阳极朝左、阴极朝右。"
     },
     {
       "library": "ads_tlines",

@@ -25,6 +25,8 @@ TOL = 1e-4
 
 
 def ads_root(spec=None):
+    if isinstance(spec, str) and spec:
+        return os.path.abspath(os.path.expandvars(os.path.expanduser(spec)))
     if spec and spec.get("ads"):
         return os.path.abspath(os.path.expandvars(os.path.expanduser(spec["ads"])))
     for var in ("ADS_PATH", "HPEESOF_DIR", "COMPL_DIR"):
